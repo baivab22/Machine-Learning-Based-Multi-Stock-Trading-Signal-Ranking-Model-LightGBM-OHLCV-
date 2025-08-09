@@ -2,89 +2,65 @@ import streamlit as st
 import pandas as pd
 import joblib
 
-# Load saved model, scaler, and features
-model = joblib.load("lgb_model.pkl")
-scaler = joblib.load("scaler.pkl")
-features = joblib.load("features.pkl")
+# Load data
+predictions_df = pd.read_csv("predictions_with_reasons.csv", encoding="utf-8-sig")
+top5_df = pd.read_csv("top5_buy.csv", encoding="utf-8-sig")
 
-# Load the latest data (must be same preprocessed file from Colab)
-df = pd.read_csv("merged_csv.csv")
-df.columns = [c.strip().lower() for c in df.columns]
-df.sort_values(by=['symbol', 'date'], inplace=True)
+# Title
+st.title("📈 Stock Signal & Strategy App")
 
-# Feature engineering (same as in Colab)
-df['return_1d'] = df.groupby('symbol')['close'].pct_change()
-df['ma_5'] = df.groupby('symbol')['close'].transform(lambda x: x.rolling(5).mean())
-df['ma_20'] = df.groupby('symbol')['close'].transform(lambda x: x.rolling(20).mean())
+# Section: Top 5 Buys
+st.header("🔥 Top 5 Stocks to Buy Now")
+st.dataframe(top5_df[["symbol", "reason"]])
 
-gain = df.groupby('symbol')['close'].diff().clip(lower=0)
-loss = -df.groupby('symbol')['close'].diff().clip(upper=0)
-avg_gain = gain.rolling(14).mean()
-avg_loss = loss.rolling(14).mean()
-df['rsi_14'] = 100 - (100 / (1 + (avg_gain / avg_loss.replace(0, pd.NA))))
+# Download button for Top 5
+csv_top5 = top5_df.to_csv(index=False, encoding="utf-8-sig")
+st.download_button("⬇ Download Top 5 Stocks CSV", data=csv_top5, file_name="top5_buy.csv", mime="text/csv")
 
-df.replace([float('inf'), float('-inf')], pd.NA, inplace=True)
-df.dropna(inplace=True)
+# Search section
+st.header("🔍 Search Stock Signal & Strategy")
+search_symbol = st.text_input("Enter Stock Symbol (e.g., AAPL, TSLA):").upper()
 
-# Latest data per symbol
-latest_df = df.groupby('symbol').tail(1).copy()
+if search_symbol:
+    stock_data = predictions_df[predictions_df["symbol"].str.upper() == search_symbol]
+    if not stock_data.empty:
+        latest_row = stock_data.iloc[-1]
+        st.subheader(f"Signal for {search_symbol}")
+        st.write(f"**Signal:** {'Buy' if latest_row['signal'] == 1 else 'Sell' if latest_row['signal'] == -1 else 'Hold'}")
+        st.write(f"**Reason:** {latest_row['reason']}")
 
-# Predict signals
-latest_X = scaler.transform(latest_df[features])
-pred_probs = model.predict_proba(latest_X)[:, 1]
-latest_df['signal'] = ["Buy" if p > 0.6 else "Sell" if p < 0.4 else "Hold" for p in pred_probs]
+        # Strategy
+        def strategy_for_investor(row):
+            if row["signal"] == 1:
+                return {
+                    "short_term": "Buy for quick gains; monitor daily charts.",
+                    "long_term": "Add gradually; watch fundamentals.",
+                    "trader": "Enter now with intraday targets and stop loss."
+                }
+            elif row["signal"] == -1:
+                return {
+                    "short_term": "Avoid buying; short only if skilled.",
+                    "long_term": "Wait for reversal before adding.",
+                    "trader": "Consider shorting but watch for reversal."
+                }
+            else:
+                return {
+                    "short_term": "Stay on sidelines.",
+                    "long_term": "Hold existing positions.",
+                    "trader": "Avoid new trades; market indecisive."
+                }
 
-# Simple reasons
-def simple_reason(row):
-    if row['signal'] == 'Buy':
-        if row['rsi_14'] < 70 and row['ma_5'] > row['ma_20']:
-            return "Uptrend with healthy momentum, price above short-term average."
-        else:
-            return "Uptrend detected, likely to continue."
-    elif row['signal'] == 'Sell':
-        if row['rsi_14'] > 70:
-            return "Overbought conditions, possible pullback."
-        else:
-            return "Downtrend signs appearing."
+        strategies = strategy_for_investor(latest_row)
+        st.subheader("📊 Strategy Suggestions")
+        st.write(f"**Short-term:** {strategies['short_term']}")
+        st.write(f"**Long-term:** {strategies['long_term']}")
+        st.write(f"**Trader:** {strategies['trader']}")
+
+        # Download button for full predictions
+        csv_predictions = stock_data.to_csv(index=False, encoding="utf-8-sig")
+        st.download_button(f"⬇ Download Predictions for {search_symbol}",
+                           data=csv_predictions,
+                           file_name=f"{search_symbol}_predictions.csv",
+                           mime="text/csv")
     else:
-        return "No strong movement expected, hold position."
-
-latest_df['reason'] = latest_df.apply(simple_reason, axis=1)
-
-# Top 5 Buy Picks
-top_buys = latest_df[latest_df['signal'] == 'Buy'].copy()
-top_buys['score'] = pred_probs
-top_buys = top_buys.sort_values(by='score', ascending=False).head(5)
-
-# Strategy suggestions
-strategies = {
-    "Short-Term": "Look for quick gains within days to weeks. Set stop-loss 3-5% below entry.",
-    "Long-Term": "Focus on fundamentally strong companies and hold for months/years.",
-    "Trader": "Trade the volatility; enter and exit based on intraday or short swing setups."
-}
-
-# ==============================
-# Streamlit UI
-# ==============================
-st.set_page_config(page_title="Stock Signal Dashboard", layout="wide")
-st.title("📈 Multi-Stock Signal & Recommendation Dashboard")
-
-# Search bar
-search_stock = st.text_input("🔍 Search Stock Symbol", value="AAPL").upper()
-
-if search_stock in latest_df['symbol'].values:
-    stock_info = latest_df[latest_df['symbol'] == search_stock].iloc[0]
-    st.subheader(f"Signal for {search_stock}")
-    st.metric(label="Signal", value=stock_info['signal'])
-    st.write(f"**Reason:** {stock_info['reason']}")
-else:
-    st.warning("Stock symbol not found in data.")
-
-# Top 5 buys
-st.subheader("🔥 Top 5 Stocks to Buy Now")
-st.table(top_buys[['symbol', 'close', 'signal', 'reason']])
-
-# Strategy suggestions
-st.subheader("📌 Strategy Suggestions")
-for k, v in strategies.items():
-    st.markdown(f"**{k}:** {v}")
+        st.warning("Symbol not found in predictions.")
